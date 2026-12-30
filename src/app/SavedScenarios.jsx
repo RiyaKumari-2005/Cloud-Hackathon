@@ -2,10 +2,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 
 const sampleTraffic = Array(24).fill(20).join(", ");
 
 export default function SavedScenarios() {
+  const router = useRouter();
+
   const [scenarios, setScenarios] = useState([]);
   const [name, setName] = useState("");
   const [users, setUsers] = useState(800);
@@ -14,31 +17,101 @@ export default function SavedScenarios() {
   const [traffic, setTraffic] = useState(sampleTraffic);
   const [osControl, setOsControl] = useState("No");
   const [campusData, setCampusData] = useState("No");
+
   const [firstId, setFirstId] = useState("");
   const [secondId, setSecondId] = useState("");
+
+  const [editingId, setEditingId] = useState("");
+
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState("");
+
+  async function loadScenarios() {
+    try {
+      setLoading(true);
+      setError("");
+
+      const response = await fetch("/api/scenarios", {
+        cache: "no-store",
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || data.message || "Could not load scenarios.");
+      }
+
+      setScenarios(data.scenarios || []);
+    } catch (err) {
+      setError(err.message || "Unable to load scenarios.");
+    } finally {
+      setLoading(false);
+    }
+  }
 
   useEffect(() => {
-    try {
-      const saved = JSON.parse(
-        window.localStorage.getItem("cloudwise-scenarios") || "[]"
-      );
-      if (Array.isArray(saved)) setScenarios(saved);
-    } catch {
-      setScenarios([]);
-    }
+    loadScenarios();
   }, []);
 
-  function saveScenario(e) {
+  function resetForm() {
+    setEditingId("");
+    setName("");
+    setUsers(800);
+    setStorage(100);
+    setTransfer(200);
+    setTraffic(sampleTraffic);
+    setOsControl("No");
+    setCampusData("No");
+  }
+
+  function editScenario(item) {
+    setEditingId(item.id);
+    setName(item.name);
+    setUsers(item.users);
+    setStorage(item.storage);
+    setTransfer(item.transfer);
+    setTraffic((item.traffic || Array(24).fill(20)).join(", "));
+    setOsControl(item.osControl || "No");
+    setCampusData(item.campusData || "No");
+
+    setMessage("");
+    setError("");
+
+    window.scrollTo({
+      top: 0,
+      behavior: "smooth",
+    });
+  }
+
+  async function saveScenario(e) {
     e.preventDefault();
+
     setError("");
     setMessage("");
 
     const values = traffic.split(",").map((v) => Number(v.trim()));
 
+    const userCount = Number(users);
+    const storageAmount = Number(storage);
+    const transferAmount = Number(transfer);
+
     if (!name.trim()) {
       setError("Please enter a scenario name.");
+      return;
+    }
+
+    if (
+      !Number.isFinite(userCount) ||
+      userCount < 1 ||
+      !Number.isFinite(storageAmount) ||
+      storageAmount < 0 ||
+      !Number.isFinite(transferAmount) ||
+      transferAmount < 0
+    ) {
+      setError("Please enter valid workload details.");
       return;
     }
 
@@ -50,58 +123,105 @@ export default function SavedScenarios() {
       return;
     }
 
-    const scenario = {
-      id: crypto.randomUUID(),
+    const scenarioData = {
       name: name.trim(),
-      users: Number(users),
-      storage: Number(storage),
-      transfer: Number(transfer),
+      users: userCount,
+      storage: storageAmount,
+      transfer: transferAmount,
       traffic: values,
       osControl,
       campusData,
-      createdAt: new Date().toLocaleString(),
     };
 
-    const updated = [scenario, ...scenarios];
-
     try {
-      window.localStorage.setItem(
-        "cloudwise-scenarios",
-        JSON.stringify(updated)
+      setSaving(true);
+
+      const response = await fetch(
+        editingId
+          ? `/api/scenarios/${encodeURIComponent(editingId)}`
+          : "/api/scenarios",
+        {
+          method: editingId ? "PUT" : "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(scenarioData),
+        }
       );
-      setScenarios(updated);
-      setName("");
-      setMessage("Scenario saved successfully in this browser.");
-    } catch {
-      setError("Could not save. Your browser storage may be full.");
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || data.message || "Could not save scenario.");
+      }
+
+      if (editingId) {
+        setScenarios((previous) =>
+          previous.map((item) =>
+            item.id === editingId ? data.scenario : item
+          )
+        );
+
+        setMessage("Scenario updated successfully in MongoDB!");
+      } else {
+        setScenarios((previous) => [
+          data.scenario,
+          ...previous,
+        ]);
+
+        setMessage("Scenario saved successfully in MongoDB!");
+      }
+
+      resetForm();
+    } catch (err) {
+      setError(err.message || "Unable to save scenario.");
+    } finally {
+      setSaving(false);
     }
   }
 
-  function deleteScenario(id) {
-    const updated = scenarios.filter((item) => item.id !== id);
+  async function deleteScenario(id) {
+    setError("");
+    setMessage("");
 
     try {
-      window.localStorage.setItem(
-        "cloudwise-scenarios",
-        JSON.stringify(updated)
+      setDeletingId(id);
+
+      const response = await fetch("/api/scenarios", {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ id }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || data.message || "Could not delete scenario.");
+      }
+
+      setScenarios((previous) =>
+        previous.filter((item) => item.id !== id)
       );
-      setScenarios(updated);
+
       if (firstId === id) setFirstId("");
       if (secondId === id) setSecondId("");
-      setMessage("Scenario deleted.");
-    } catch {
-      setError("Could not update browser storage.");
+
+      if (editingId === id) resetForm();
+
+      setMessage("Scenario deleted successfully.");
+    } catch (err) {
+      setError(err.message || "Unable to delete scenario.");
+    } finally {
+      setDeletingId("");
     }
   }
 
-  function compareScenarios() {
-    return [
-      scenarios.find((item) => item.id === firstId),
-      scenarios.find((item) => item.id === secondId),
-    ];
-  }
-
-  const selected = compareScenarios();
+  const selected = [
+    scenarios.find((item) => item.id === firstId),
+    scenarios.find((item) => item.id === secondId),
+  ];
 
   return (
     <div className="space-y-6">
@@ -110,7 +230,7 @@ export default function SavedScenarios() {
           Saved Workload Scenarios
         </h3>
         <p className="mt-1 text-sm text-slate-500">
-          Save, revisit, and compare startup workload configurations.
+          Save, revisit, edit, and compare startup workload configurations.
         </p>
       </div>
 
@@ -119,7 +239,9 @@ export default function SavedScenarios() {
         className="grid gap-6 rounded-2xl border border-slate-100 bg-white p-6 shadow-sm lg:grid-cols-2"
       >
         <div className="space-y-4">
-          <h4 className="font-bold text-slate-900">Scenario Details</h4>
+          <h4 className="font-bold text-slate-900">
+            {editingId ? "Edit Scenario Details" : "Scenario Details"}
+          </h4>
 
           <label className="block text-sm font-medium">
             Scenario name
@@ -127,6 +249,7 @@ export default function SavedScenarios() {
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Example: College ERP"
+              maxLength={100}
               className="mt-2 w-full rounded-xl border border-slate-200 p-3"
             />
           </label>
@@ -166,7 +289,9 @@ export default function SavedScenarios() {
         </div>
 
         <div className="space-y-4">
-          <h4 className="font-bold text-slate-900">Workload Configuration</h4>
+          <h4 className="font-bold text-slate-900">
+            Workload Configuration
+          </h4>
 
           <label className="block text-sm font-medium">
             24 hourly traffic values (requests/second)
@@ -204,10 +329,27 @@ export default function SavedScenarios() {
 
           <button
             type="submit"
-            className="w-full rounded-xl bg-blue-600 px-5 py-3 font-semibold text-white hover:bg-blue-700"
+            disabled={saving}
+            className="w-full rounded-xl bg-blue-600 px-5 py-3 font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            Save Scenario →
+            {saving
+              ? editingId ? "Updating..." : "Saving..."
+              : editingId ? "Save Changes →" : "Save Scenario →"}
           </button>
+
+          {editingId && (
+            <button
+              type="button"
+              onClick={() => {
+                resetForm();
+                setError("");
+                setMessage("Editing cancelled.");
+              }}
+              className="w-full rounded-xl border border-slate-200 px-5 py-3 font-semibold text-slate-600 hover:bg-slate-50"
+            >
+              Cancel Editing
+            </button>
+          )}
         </div>
       </form>
 
@@ -226,47 +368,93 @@ export default function SavedScenarios() {
       <div className="rounded-2xl border border-slate-100 bg-white p-6 shadow-sm">
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h4 className="font-bold text-slate-900">Your Scenarios</h4>
+            <h4 className="font-bold text-slate-900">
+              Your Scenarios
+            </h4>
             <p className="mt-1 text-sm text-slate-500">
               {scenarios.length} saved scenario(s)
             </p>
           </div>
+
+          <button
+            type="button"
+            onClick={loadScenarios}
+            disabled={loading}
+            className="rounded-lg bg-slate-100 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-200 disabled:opacity-50"
+          >
+            {loading ? "Loading..." : "Refresh"}
+          </button>
         </div>
 
-        {scenarios.length === 0 ? (
+        {loading ? (
+          <p className="rounded-xl bg-slate-50 p-6 text-center text-sm text-slate-500">
+            Loading scenarios from MongoDB...
+          </p>
+        ) : scenarios.length === 0 ? (
           <p className="rounded-xl bg-slate-50 p-6 text-center text-sm text-slate-500">
             No scenarios saved yet. Add your first scenario using the form above.
           </p>
         ) : (
           <div className="space-y-3">
-            {scenarios.map((item) => (
-              <div
-                key={item.id}
-                className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-100 p-4"
-              >
-                <div>
-                  <h5 className="font-semibold text-slate-900">{item.name}</h5>
-                  <p className="mt-1 text-xs text-slate-500">
-                    {item.users} users · {item.storage} GB storage ·{" "}
-                    {item.transfer} GB transfer
-                  </p>
-                  <p className="mt-1 text-xs text-slate-400">
-                    Saved: {item.createdAt}
-                  </p>
-                  <p className="mt-1 text-xs text-slate-400">
-                    ID: {item.id}
-                  </p>
-                </div>
+            {scenarios.map((item) => {
+              const scenarioId = item.id;
 
-                <button
-                  type="button"
-                  onClick={() => deleteScenario(item.id)}
-                  className="rounded-lg bg-red-50 px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-100"
+              return (
+                <div
+                  key={scenarioId}
+                  onClick={() => router.push(`/scenarios/${scenarioId}`)}
+                  className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-100 p-4 cursor-pointer hover:border-blue-400 hover:bg-blue-50 transition"
                 >
-                  Delete
-                </button>
-              </div>
-            ))}
+                  <div>
+                    <h5 className="font-semibold text-slate-900">
+                      {item.name}
+                    </h5>
+
+                    <p className="mt-1 text-xs text-slate-500">
+                      {item.users} users · {item.storage} GB storage ·{" "}
+                      {item.transfer} GB transfer
+                    </p>
+
+                    <p className="mt-1 text-xs text-slate-400">
+                      Saved: {new Date(item.createdAt).toLocaleString()}
+                    </p>
+
+                    <p className="mt-1 text-xs text-slate-400">
+                      ID: {scenarioId}
+                    </p>
+
+                    <p className="mt-2 text-xs font-medium text-blue-600">
+                      Click to view scenario details →
+                    </p>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        editScenario(item);
+                      }}
+                      className="rounded-lg bg-blue-50 px-4 py-2 text-sm font-medium text-blue-600 hover:bg-blue-100"
+                    >
+                      Edit
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={deletingId === scenarioId}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        deleteScenario(scenarioId);
+                      }}
+                      className="rounded-lg bg-red-50 px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-100 disabled:opacity-50"
+                    >
+                      {deletingId === scenarioId ? "Deleting..." : "Delete"}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -274,7 +462,9 @@ export default function SavedScenarios() {
       {scenarios.length >= 2 && (
         <div className="space-y-5 rounded-2xl border border-slate-100 bg-white p-6 shadow-sm">
           <div>
-            <h4 className="font-bold text-slate-900">Compare Two Scenarios</h4>
+            <h4 className="font-bold text-slate-900">
+              Compare Two Scenarios
+            </h4>
             <p className="mt-1 text-sm text-slate-500">
               Select two different saved workloads.
             </p>
@@ -330,6 +520,7 @@ export default function SavedScenarios() {
                     <th className="p-3">{selected[1].name}</th>
                   </tr>
                 </thead>
+
                 <tbody>
                   {[
                     ["Users", selected[0].users, selected[1].users],
@@ -337,14 +528,20 @@ export default function SavedScenarios() {
                     ["Transfer (GB)", selected[0].transfer, selected[1].transfer],
                     [
                       "Peak traffic (req/sec)",
-                      Math.max(...selected[0].traffic),
-                      Math.max(...selected[1].traffic),
+                      Math.max(...(selected[0].traffic || [0])),
+                      Math.max(...(selected[1].traffic || [0])),
                     ],
                     ["OS control", selected[0].osControl, selected[1].osControl],
-                    ["Campus restriction", selected[0].campusData, selected[1].campusData],
+                    [
+                      "Campus restriction",
+                      selected[0].campusData,
+                      selected[1].campusData,
+                    ],
                   ].map(([label, a, b]) => (
                     <tr key={label} className="border-b border-slate-100">
-                      <td className="p-3 font-medium text-slate-600">{label}</td>
+                      <td className="p-3 font-medium text-slate-600">
+                        {label}
+                      </td>
                       <td className="p-3">{a}</td>
                       <td className="p-3">{b}</td>
                     </tr>
@@ -357,8 +554,8 @@ export default function SavedScenarios() {
       )}
 
       <p className="text-xs leading-5 text-slate-400">
-        Current version stores scenarios in this browser only. They are not
-        uploaded to a cloud database and cannot yet be shared with another user.
+        Scenarios are stored in MongoDB Atlas and can be accessed
+        when you open CloudWise from another browser.
       </p>
     </div>
   );

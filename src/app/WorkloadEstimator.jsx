@@ -14,10 +14,15 @@ export default function WorkloadEstimator() {
   const [campusData, setCampusData] = useState("No");
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
 
-  function estimateWorkload(e) {
+  const money = (value) =>
+    "₹" + Math.round(Number(value) || 0).toLocaleString("en-IN");
+
+  async function estimateWorkload(e) {
     e.preventDefault();
     setError("");
+    setResult(null);
 
     const values = traffic.split(",").map((v) => Number(v.trim()));
 
@@ -26,63 +31,72 @@ export default function WorkloadEstimator() {
       values.some((v) => !Number.isFinite(v) || v < 0)
     ) {
       setError("Enter exactly 24 valid, non-negative traffic values.");
-      setResult(null);
       return;
     }
 
-    const capacity = [100, 200, 400];
-    const rates = [4, 8, 16];
+    if (
+      !Number.isFinite(users) || users < 1 ||
+      !Number.isFinite(storage) || storage < 0 ||
+      !Number.isFinite(transfer) || transfer < 0
+    ) {
+      setError("Please enter valid workload details.");
+      return;
+    }
 
-    // Smallest suitable VM for each hour, at 70% utilization.
-    const hourlyIaaS = values.map((requests) => {
-      const needed = Math.max(1, Math.ceil(requests / 0.7 / 100));
-      const small = Math.min(needed, 1);
-      const medium = Math.max(0, Math.min(needed - 1, 1));
-      const large = Math.max(0, Math.ceil((requests - 140) / 280 / 0.7));
-      return small * rates[0] + medium * rates[1] + large * rates[2];
-    });
+    setLoading(true);
 
-    const onDemandCompute = hourlyIaaS.reduce((a, b) => a + b, 0) * 30;
-    const peak = Math.max(...values);
-    const reservedInstances = Math.max(1, Math.ceil(peak / (400 * 0.7)));
-    const reservedCompute = reservedInstances * 16 * 0.6 * 720;
-    const paasCompute = values.reduce(
-      (sum, r) => sum + Math.max(1, Math.ceil(r / (150 * 0.7))) * 6,
-      0
-    ) * 30;
+    try {
+      const response = await fetch("/api/estimate", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          users: Number(users),
+          storage: Number(storage),
+          transfer: Number(transfer),
+          traffic: values,
+          osControl,
+          campusData,
+        }),
+      });
 
-    const sharedCosts = storage * 2 + transfer * 5;
+      const data = await response.json();
 
-    const costs = [
-      { name: "On-demand IaaS", total: onDemandCompute + sharedCosts },
-      { name: "Reserved IaaS", total: reservedCompute + sharedCosts },
-      { name: "PaaS", total: paasCompute + sharedCosts },
-      { name: "SaaS", total: users * 150 + storage * 2 + transfer * 5 },
-      {
-        name: "On-premise",
-        total: 240000 / 36 + 3000 + sharedCosts,
-      },
-    ];
+      if (!response.ok) {
+        throw new Error(data.error || "Estimation failed.");
+      }
 
-    let service = "PaaS";
-    if (osControl === "Yes") service = "IaaS";
-    else if (campusData === "Yes") service = "IaaS";
-    else if (costs[3].total < costs[2].total) service = "SaaS";
+      const cheapestCost = data.costs.reduce((lowest, item) =>
+        item.total < lowest.total ? item : lowest
+      );
 
-    const deployment =
-      campusData === "Yes" ? "Private Cloud" : "Public Cloud";
-
-    setResult({
-      costs,
-      service,
-      deployment,
-      peak,
-      average: values.reduce((a, b) => a + b, 0) / 24,
-    });
+      setResult({
+        costs: data.costs,
+        service: data.recommendation.service,
+        serviceReason: data.recommendation.serviceReason,
+        deployment: data.recommendation.deployment,
+        deploymentReason: data.recommendation.deploymentReason,
+        peak: data.traffic.peak,
+        average: data.traffic.average,
+        reservedVM: data.reservedConfiguration.vm,
+        reservedInstances: data.reservedConfiguration.instances,
+        cheapestCost,
+      });
+    } catch (error) {
+      setError(error.message || "Unable to connect to the API.");
+    } finally {
+      setLoading(false);
+    }
   }
 
-  const money = (value) =>
-    "₹" + Math.round(value).toLocaleString("en-IN");
+  const highestCost = result
+    ? Math.max(...result.costs.map((item) => Number(item.total) || 0))
+    : 0;
+
+  const estimatedSavings = result
+    ? Math.max(0, highestCost - Number(result.cheapestCost.total))
+    : 0;
 
   return (
     <div className="space-y-6">
@@ -91,13 +105,16 @@ export default function WorkloadEstimator() {
           Workload Configuration
         </h3>
         <p className="mt-1 text-sm text-slate-500">
-          Enter your startup's workload details to estimate cloud costs.
+          Enter your workload details to calculate cloud costs
+          and receive recommendations.
         </p>
       </div>
 
       <form onSubmit={estimateWorkload} className="grid gap-6 xl:grid-cols-2">
         <div className="space-y-5 rounded-2xl border border-slate-100 bg-white p-6 shadow-sm">
-          <h4 className="font-bold text-slate-900">Business Requirements</h4>
+          <h4 className="font-bold text-slate-900">
+            Business Requirements
+          </h4>
 
           <label className="block text-sm font-medium">
             Number of users
@@ -105,7 +122,7 @@ export default function WorkloadEstimator() {
               type="number"
               min="1"
               value={users}
-              onChange={(e) => setUsers(Math.max(1, Number(e.target.value)))}
+              onChange={(e) => setUsers(Number(e.target.value))}
               className="mt-2 w-full rounded-xl border border-slate-200 p-3"
             />
           </label>
@@ -116,7 +133,7 @@ export default function WorkloadEstimator() {
               type="number"
               min="0"
               value={storage}
-              onChange={(e) => setStorage(Math.max(0, Number(e.target.value)))}
+              onChange={(e) => setStorage(Number(e.target.value))}
               className="mt-2 w-full rounded-xl border border-slate-200 p-3"
             />
           </label>
@@ -127,7 +144,7 @@ export default function WorkloadEstimator() {
               type="number"
               min="0"
               value={transfer}
-              onChange={(e) => setTransfer(Math.max(0, Number(e.target.value)))}
+              onChange={(e) => setTransfer(Number(e.target.value))}
               className="mt-2 w-full rounded-xl border border-slate-200 p-3"
             />
           </label>
@@ -161,9 +178,10 @@ export default function WorkloadEstimator() {
           <h4 className="font-bold text-slate-900">
             24-Hour Traffic Pattern
           </h4>
+
           <p className="text-sm leading-6 text-slate-500">
-            Enter 24 comma-separated requests-per-second values, one for each
-            hour from 00:00 to 23:00.
+            Enter 24 comma-separated requests-per-second values,
+            one for each hour from 00:00 to 23:00.
           </p>
 
           <textarea
@@ -187,61 +205,158 @@ export default function WorkloadEstimator() {
 
           <button
             type="submit"
-            className="w-full rounded-xl bg-blue-600 px-5 py-3 font-semibold text-white hover:bg-blue-700"
+            disabled={loading}
+            className="w-full rounded-xl bg-blue-600 px-5 py-3 font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            Calculate Cloud Estimate →
+            {loading ? "Calculating..." : "Calculate Cloud Estimate →"}
           </button>
 
-          {error && <p className="text-sm text-red-600">{error}</p>}
+          {error && (
+            <p className="text-sm text-red-600">{error}</p>
+          )}
         </div>
       </form>
 
       {result && (
-        <div className="space-y-5 rounded-2xl border border-blue-100 bg-white p-6 shadow-sm">
+        <div className="space-y-6 rounded-2xl border border-blue-100 bg-white p-6 shadow-sm">
           <h3 className="text-xl font-bold text-slate-900">
-            Estimation Results
+            CloudWise Recommendation
           </h3>
 
           <div className="grid gap-4 sm:grid-cols-3">
             <div className="rounded-xl bg-blue-50 p-4">
-              <p className="text-sm text-slate-500">Recommended Service</p>
+              <p className="text-sm text-slate-500">
+                Recommended Service
+              </p>
               <h4 className="mt-2 text-xl font-bold text-blue-700">
                 {result.service}
               </h4>
             </div>
+
             <div className="rounded-xl bg-indigo-50 p-4">
-              <p className="text-sm text-slate-500">Deployment Model</p>
+              <p className="text-sm text-slate-500">
+                Deployment Model
+              </p>
               <h4 className="mt-2 text-xl font-bold text-indigo-700">
                 {result.deployment}
               </h4>
             </div>
+
             <div className="rounded-xl bg-emerald-50 p-4">
-              <p className="text-sm text-slate-500">Peak Traffic</p>
+              <p className="text-sm text-slate-500">
+                Peak Traffic
+              </p>
               <h4 className="mt-2 text-xl font-bold text-emerald-700">
                 {result.peak} req/sec
               </h4>
             </div>
           </div>
 
-          <h4 className="font-bold text-slate-900">
-            Monthly Cost Breakdown
-          </h4>
-
-          {result.costs.map((item) => (
-            <div
-              key={item.name}
-              className="flex justify-between border-b border-slate-100 py-3 text-sm"
-            >
-              <span className="text-slate-600">{item.name}</span>
-              <b>{money(item.total)}</b>
+          <div className="grid gap-4 md:grid-cols-2">
+            <div className="rounded-xl border border-blue-100 p-4">
+              <h4 className="font-bold text-slate-900">
+                Why this service model?
+              </h4>
+              <p className="mt-2 text-sm leading-6 text-slate-600">
+                {result.serviceReason}
+              </p>
             </div>
-          ))}
+
+            <div className="rounded-xl border border-indigo-100 p-4">
+              <h4 className="font-bold text-slate-900">
+                Why this deployment model?
+              </h4>
+              <p className="mt-2 text-sm leading-6 text-slate-600">
+                {result.deploymentReason}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="rounded-xl bg-slate-50 p-4">
+              <p className="text-sm text-slate-500">
+                Average Traffic
+              </p>
+              <h4 className="mt-2 text-lg font-bold">
+                {Number(result.average).toFixed(2)} req/sec
+              </h4>
+            </div>
+
+            <div className="rounded-xl bg-slate-50 p-4">
+              <p className="text-sm text-slate-500">
+                Reserved Configuration
+              </p>
+              <h4 className="mt-2 text-lg font-bold">
+                {result.reservedInstances} × {result.reservedVM}
+              </h4>
+            </div>
+          </div>
+
+          <div>
+            <h4 className="mb-3 font-bold text-slate-900">
+              Monthly Cost Breakdown
+            </h4>
+
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[520px] text-sm">
+                <thead>
+                  <tr className="border-b bg-slate-50 text-left text-slate-600">
+                    <th className="p-3">Model</th>
+                    <th className="p-3">Compute</th>
+                    <th className="p-3">Storage</th>
+                    <th className="p-3">Transfer</th>
+                    <th className="p-3">Total</th>
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {result.costs.map((item) => (
+                    <tr key={item.name} className="border-b">
+                      <td className="p-3 font-medium">{item.name}</td>
+                      <td className="p-3">{money(item.compute)}</td>
+                      <td className="p-3">{money(item.storage)}</td>
+                      <td className="p-3">{money(item.transfer)}</td>
+                      <td className="p-3 font-bold">{money(item.total)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-5">
+              <p className="text-sm font-semibold text-emerald-800">
+                Lowest Monthly Cost
+              </p>
+              <h4 className="mt-2 text-2xl font-bold text-emerald-700">
+                {money(result.cheapestCost.total)}
+              </h4>
+              <p className="mt-1 text-sm text-emerald-700">
+                {result.cheapestCost.name}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-blue-200 bg-blue-50 p-5">
+              <p className="text-sm font-semibold text-blue-800">
+                Estimated Monthly Savings
+              </p>
+              <h4 className="mt-2 text-2xl font-bold text-blue-700">
+                {money(estimatedSavings)}
+              </h4>
+              <p className="mt-1 text-sm text-blue-700">
+                Compared with the highest-cost option
+              </p>
+            </div>
+          </div>
 
           <p className="text-xs leading-5 text-slate-400">
-            Estimates use the hackathon rate card. The traffic curve is assumed
-            to repeat daily for 30 days. These are preliminary calculations;
-            the reserved and VM allocation logic will be refined in the next
-            implementation step.
+            Estimates use the hackathon rate card, 70% target utilization
+            and 30 days (720 hours). Traffic is assumed to repeat daily.
+            SaaS assumes suitable ready-made software is available.
+            The campus data option selects Private Cloud; Hybrid and
+            Community require additional information not collected here.
+            These are estimates, not live provider quotations.
           </p>
         </div>
       )}
